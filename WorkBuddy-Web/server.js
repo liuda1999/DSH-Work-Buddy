@@ -734,12 +734,23 @@ async function harnessRpcReady() {
 // 背景：harness 的 pre-step 自动压缩在 web 部署下静默失效（压力 200% 超窗不触发，检查记录 2026-11-21）；
 // 压力计量与投影（contextPressure）本身准确，手动 /compact 通路完好。
 // 最小桥接：周期巡检「空闲」会话的 contextPressure 投影，≥ 阈值时由网关代为执行一次 /compact。
-// 边界：仅 standard-fix 预设（唯一装配 compaction 的预设）；运行中会话不打扰；每会话 10 分钟冷却；
-//       DSH_WB_AUTO_COMPACT=0 可整体关闭。阈值 0.8 与 harness compaction-basic 默认保持一致。
+// 边界：仅对「装配了 /compact 命令」的预设生效（commands/list 动态探测并按预设缓存，不写死预设名单）；
+//       运行中会话不打扰；每会话 10 分钟冷却；DSH_WB_AUTO_COMPACT=0 可整体关闭。阈值 0.8 与 compaction-basic 默认保持一致。
 const WB_AUTO_COMPACT_INTERVAL_MS = 30000;
 const WB_AUTO_COMPACT_COOLDOWN_MS = 600000;
 const WB_AUTO_COMPACT_RATIO = 0.8;
 const wbAutoCompactAt = new Map();
+const wbCompactPresetCache = new Map(); // presetId -> { at, has }：该预设是否装配了 /compact（10 分钟缓存）
+async function wbPresetHasCompact(sessionId, presetId) {
+  const hit = wbCompactPresetCache.get(presetId);
+  if (hit && Date.now() - hit.at < 600000) return hit.has;
+  try {
+    const cmds = await harnessRpc('commands/list', { args: { agentId: sessionId } });
+    const has = Array.isArray(cmds) && cmds.some((c) => c && c.name === 'compact');
+    wbCompactPresetCache.set(presetId, { at: Date.now(), has });
+    return has;
+  } catch (e) { return false; }
+}
 async function wbAutoCompactSweep() {
   let items = [];
   try {
@@ -747,18 +758,23 @@ async function wbAutoCompactSweep() {
     items = (v && v.items) || [];
   } catch (e) { return; /* harness 未就绪：静默等下一轮 */ }
   for (const s of items) {
-    if (!s || s.running || s.agentPreset !== 'standard-fix') continue;
+    if (!s || s.running) continue;
     if (String(s.cwd || '').startsWith('/tmp/')) continue; /* 测试会话：不代为压缩 */
     const cp = s.projections && s.projections.values && s.projections.values.contextPressure;
     if (!cp || !(cp.contextWindow > 0) || !(cp.pressureTokens > 0)) continue;
     if (cp.pressureTokens < cp.contextWindow * WB_AUTO_COMPACT_RATIO) continue;
     const last = wbAutoCompactAt.get(s.sessionId) || 0;
     if (Date.now() - last < WB_AUTO_COMPACT_COOLDOWN_MS) continue;
+    // 动态判断：该会话的预设是否装配了 /compact 命令（没有 compaction 后端的预设跳过）
+    if (!(await wbPresetHasCompact(s.sessionId, s.agentPreset || ''))) continue;
+    if (Date.now() - (wbAutoCompactAt.get(s.sessionId) || 0) < WB_AUTO_COMPACT_COOLDOWN_MS) continue;
     wbAutoCompactAt.set(s.sessionId, Date.now());
     console.log(`[DSH Work Buddy] 自动压缩：会话 ${s.sessionId.slice(0, 26)} 压力 ${cp.pressureTokens}/${cp.contextWindow} ≥ 80%，代为执行 /compact…`);
     try {
-      await harnessRpc('commands/execute', { args: { agentId: s.sessionId, line: '/compact' } });
-      console.log('[DSH Work Buddy] 自动压缩 /compact 已发起（结果见会话记录）');
+      const r = await harnessRpc('commands/execute', { args: { agentId: s.sessionId, line: '/compact' } });
+      const res = r && r.result;
+      if (res && res.kind === 'error') console.warn('[DSH Work Buddy] 自动压缩 /compact 未成功：' + String(res.text || '').slice(0, 160));
+      else console.log('[DSH Work Buddy] 自动压缩 /compact 完成：' + String((res && res.text) || '').slice(0, 120));
     } catch (e) {
       console.warn('[DSH Work Buddy] 自动压缩 /compact 执行失败：', (e && e.message) || e);
     }

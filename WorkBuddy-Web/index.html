@@ -6503,6 +6503,7 @@ function visibleCustomRoutes(providers) {
 const WB_MODES = [
   { id: 'universal', name: '通用兼容', harness: 'universal', desc: '专为非 DeepSeek 第三方/本地 API 模型准备 · 通用兼容性最好' },
   { id: 'standard', name: '标准', harness: 'standard', desc: '' },
+  { id: 'standard-fix', name: '标准·压缩修正', harness: 'standard-fix', desc: '标准模式 + 压缩参数修正（摘要预算 24576、溢出重试 2 次、工具结果剪枝），适合本地模型长会话' },
   { id: 'code', name: '代码', harness: 'code', desc: '' },
   { id: 'cordis', name: 'Cordis', harness: 'cordis', desc: '' },
 ];
@@ -6515,6 +6516,7 @@ function harnessToWebMode(h) {
 const WB_MODE_CAP = {
   universal: '这是给非 DeepSeek 第三方 API 用的：终端 + 文件编辑 + 文件搜索 + 网络搜索 + 技能（llm-wiki 等可用）。注意：本地文件系统无沙箱，请谨慎授权——权限保持「工作区写入」或更低；通用兼容性最好。',
   standard: '含多工具（shell/fs/技能/子代理/网络等）· 需模型具备 function calling',
+  'standard-fix': '标准模式的工具集 + 修正后的上下文压缩参数 · 需模型具备 function calling',
   code: '含多工具（shell/fs/技能/子代理/网络等）· 需模型具备 function calling',
   cordis: 'Cordis 插件开发向 · 需模型具备 function calling 与复杂编排能力',
 };
@@ -7608,7 +7610,7 @@ async function getCtxOverrideWin(route) {
       const pi = (d.namespaces || []).find((n) => n.ns === 'llm-pi-ai');
       const provs = (pi && pi.value && pi.value.providers) || {};
       for (const r of Object.keys(provs)) {
-        const cw = provs[r] && provs[r].contextWindow;
+        const cw = provs[r] && (provs[r].defaultContextWindow ?? provs[r].contextWindow);
         if (Number.isFinite(cw) && cw > 0) SW.ctxOverrides[r] = cw;
       }
     } catch { /* 智能体未就绪：保持空映射 */ }
@@ -9634,7 +9636,7 @@ function editCustomProvider(route) {
   document.getElementById('scCustomApi').value = p.protocol || p.api || 'openai-completions';
   document.getElementById('scCustomModels').value = ((p.models || []).map((m) => m.id)).join(', ');
   document.getElementById('scCustomVision').checked = Array.isArray(p.defaultInput) && p.defaultInput.includes('image');
-  document.getElementById('scCustomCtx').value = p.contextWindow != null ? p.contextWindow : '';
+  document.getElementById('scCustomCtx').value = (p.defaultContextWindow ?? p.contextWindow) != null ? (p.defaultContextWindow ?? p.contextWindow) : '';
   document.getElementById('scCustomKey').value = '';
   document.getElementById('scCustomKey').placeholder = '已配置，输入新值覆盖；留空保留';
   document.getElementById('scCustomAddSummary').textContent = `编辑自定义 Provider：${c.route}`;
@@ -9698,7 +9700,8 @@ function buildCustomProviderProfile({ route, displayName, baseURL, api, key, mod
   if (protocol) profile.protocol = protocol; // 用户原始选择（auto / responses / completions / anthropic），持久化
   if (Array.isArray(models) && models.length) profile.models = models;
   // 真实上下文窗口：>0 才写入（前端据此钳制上下文显示与自动压缩阈值；本地量化模型如 llama.cpp -c 128000）
-  if (Number.isFinite(contextWindow) && contextWindow > 0) profile.contextWindow = contextWindow;
+  // harness llm-pi-ai 的 profile schema 没有顶层 contextWindow 字段（会被忽略）；生效字段是 defaultContextWindow（模型未单独声明时继承）
+  if (Number.isFinite(contextWindow) && contextWindow > 0) profile.defaultContextWindow = contextWindow;
   // 多模态声明：勾选则声明 provider 级默认输入模态（自定义端点无目录条目，网关据此判定支持图片输入）
   profile.defaultInput = vision ? ['text', 'image'] : ['text'];
   if (key || keepExistingKey) {

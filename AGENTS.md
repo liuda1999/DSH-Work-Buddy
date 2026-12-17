@@ -224,3 +224,25 @@ harness 的 `mcp-client` 以 `ctx.root` 为键做 `serverName` **进程级独占
 的 `/props` 返回 `role:router, n_ctx:0` —— router 自身无模型上下文属正常行为；
 真实能力在按需拉起的子实例（Qwen `--ctx-size 131072`）。探测接口
 `GET /api/model-capacity?provider=X` 已适配 router 形态（沿 /v1/models 子实例参数解析）。
+
+### 7.9 上下文自动压缩桥与本地供应商协议（2026-12-17 实测更新）
+
+**自动压缩桥（网关层，v0.4.12/0.4.13）**：harness 的步间（pre-step）自动压缩在 web 部署下静默失效
+（压力 200% 超窗仍不触发）。网关以 30s 巡检 `contextPressure` 投影兜底：会话空闲、压力 ≥80%、
+且该会话预设**实际装配了 /compact 命令**时，由网关代执行一次 `/compact`（每会话 10 分钟冷却；
+`/tmp` 工作区测试会话跳过；`DSH_WB_AUTO_COMPACT=0` 可整体关闭）。
+- **预设不写死**：v0.4.13 起改用 `commands/list`（按预设缓存 10 分钟）动态判断是否装配 compaction，
+  不再限定 `standard-fix`；Web UI `WB_MODES` 已补 `standard-fix` 模式项。
+- `agent-presets.default` 当前为 `standard-fix`（标准模式 + 压缩修正：摘要预算 24576 / 溢出重试 2 /
+  工具结果剪枝 2048/1024/512）；新建会话默认落在这个预设上。
+
+**本地供应商（qwen）协议与窗口**：
+- `llm-pi-ai.providers.qwen.api` 与 `protocol` 均须为 `openai-completions`；若停留在 `openai-responses`，
+  llama.cpp responses 协议会给并行工具调用分配**相同 item_id**，历史落盘后切云端（严格校验）
+  会报 `Duplicate value for 'tool_call_id'`。
+- 应同时设 `compat.thinkingFormat: deepseek`；历史落盘的重复 `tool_call_id` 用
+  `deploy/repair-duplicate-tool-ids.mjs <session.jsonl.zstd>` 修复（自动备份、逐事件多帧写回；
+  修完须重启 harness 让内存态重读）。
+- `contextWindow` 需通过 **`defaultContextWindow`** 生效（profile 顶层 `contextWindow` 会被 harness
+  忽略）；前端设置页现已写入 `defaultContextWindow`、读取兼容旧字段。当前 `defaultContextWindow`
+  与路由子实例 `--ctx-size` 均为 153600（探测接口 `declared=detected` 应一致）。
